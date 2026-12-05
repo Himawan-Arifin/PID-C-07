@@ -1,0 +1,11 @@
+.env
+venv/
+.venv/
+__pycache__/
+*.pyc
+logs/
+data/
+mysql_data/
+mongo_data/
+postgres_data/
+airflow/logs/
