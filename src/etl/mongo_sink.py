@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import time
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -10,8 +9,7 @@ from pymongo import MongoClient
 
 load_dotenv()
 
-# Konfigurasi dari .env
-KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
 KAFKA_TOPIC_RAW = os.getenv("KAFKA_TOPIC_RAW", "greenhouse.telemetry.raw")
 
 MONGO_HOST = os.getenv("MONGO_HOST", "localhost")
@@ -19,109 +17,118 @@ MONGO_PORT = int(os.getenv("MONGO_PORT", "27017"))
 MONGO_USER = os.getenv("MONGO_USER", "admin")
 MONGO_PASSWORD = os.getenv("MONGO_PASSWORD", "changeme_mongo")
 MONGO_DB = os.getenv("MONGO_DB", "greenhouse_raw")
+MONGO_RAW_COLLECTION = os.getenv("MONGO_RAW_COLLECTION", "raw_telemetry")
 
 
-def get_mongo_collection():
-    uri = f"mongodb://{MONGO_USER}:{MONGO_PASSWORD}@{MONGO_HOST}:{MONGO_PORT}/?authSource=admin"
+def get_mongo_raw_collection():
+    """Membuat koneksi ke koleksi raw MongoDB sesuai konfigurasi .env."""
+    if MONGO_USER and MONGO_PASSWORD:
+        uri = f"mongodb://{MONGO_USER}:{MONGO_PASSWORD}@{MONGO_HOST}:{MONGO_PORT}/?authSource=admin"
+    else:
+        uri = f"mongodb://{MONGO_HOST}:{MONGO_PORT}/"
     client = MongoClient(uri)
     db = client[MONGO_DB]
-    collection = db["raw_telemetry"]
-    # Buat index pada _is_processed agar query batch Airflow cepat
-    collection.create_index("_is_processed")
-    return collection
+    return client, db[MONGO_RAW_COLLECTION]
 
 
-def enrich_raw_document(payload: dict, source_mode: str) -> dict:
-    """Menambahkan metadata internal tanpa mengubah isi pesan asli (termasuk data kotor)."""
-    doc = dict(payload)
-    doc["_ingested_at"] = datetime.now(timezone.utc).isoformat()
-    doc["_is_processed"] = False
-    doc["_source_mode"] = source_mode
-    return doc
+def ingest_from_jsonl(filepath: str, batch_size: int = 2000):
+    """Membaca file .jsonl (misalnya data/backfill_7days.jsonl) dan memasukkan payload mentah ke MongoDB."""
+    client, col = get_mongo_raw_collection()
+    buffer = []
+    inserted_total = 0
+
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                raw_payload = json.loads(line)
+                doc = {
+                    "raw_payload": raw_payload,
+                    "device_id": raw_payload.get("device_id"),
+                    "device_type": raw_payload.get("device_type"),
+                    "zone_id": raw_payload.get("zone_id"),
+                    "raw_timestamp": raw_payload.get("timestamp"),
+                    "source": "backfill_jsonl",
+                    "ingested_at": datetime.now(timezone.utc).isoformat(),
+                    "_is_processed": False,
+                }
+                buffer.append(doc)
+                if len(buffer) >= batch_size:
+                    col.insert_many(buffer)
+                    inserted_total += len(buffer)
+                    buffer.clear()
+
+        if buffer:
+            col.insert_many(buffer)
+            inserted_total += len(buffer)
+
+        print(f"[MONGO_SINK] Selesai memuat {inserted_total} dokumen mentah dari {filepath} ke {MONGO_DB}.{MONGO_RAW_COLLECTION}.")
+    finally:
+        client.close()
 
 
-def run_kafka_sink():
-    collection = get_mongo_collection()
-    print(f"[MONGO-SINK] Menghubungkan ke Kafka {KAFKA_BOOTSTRAP_SERVERS} (topik: {KAFKA_TOPIC_RAW})...")
-
+def consume_kafka_to_mongo(batch_size: int = 200, max_messages: int | None = None):
+    """Mengonsumsi topik Kafka mentah dan menyimpan payload JSON mentah apa adanya ke MongoDB."""
+    servers = [s.strip() for s in KAFKA_BOOTSTRAP_SERVERS.split(",") if s.strip()]
     consumer = KafkaConsumer(
         KAFKA_TOPIC_RAW,
-        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS.split(","),
+        bootstrap_servers=servers,
+        group_id=os.getenv("KAFKA_MONGO_GROUP_ID", "pid-c-07-mongo-raw-sink"),
         auto_offset_reset="earliest",
         enable_auto_commit=True,
-        group_id="mongo-raw-sink-group",
-        value_deserializer=lambda m: json.loads(m.decode("utf-8")),
+        value_deserializer=lambda v: json.loads(v.decode("utf-8")),
     )
+    client, col = get_mongo_raw_collection()
+    buffer = []
+    consumed_total = 0
 
-    batch = []
-    batch_size = 100
-    last_flush = time.time()
-    total_inserted = 0
-
-    print("[MONGO-SINK] Berhasil terhubung! Menunggu pesan masuk...")
+    print(f"[MONGO_SINK] Mendengarkan topik '{KAFKA_TOPIC_RAW}' di {servers}...")
     try:
-        for message in consumer:
-            raw_doc = enrich_raw_document(message.value, source_mode="kafka_stream")
-            batch.append(raw_doc)
+        for msg in consumer:
+            raw_payload = msg.value
+            doc = {
+                "raw_payload": raw_payload,
+                "device_id": raw_payload.get("device_id") if isinstance(raw_payload, dict) else None,
+                "device_type": raw_payload.get("device_type") if isinstance(raw_payload, dict) else None,
+                "zone_id": raw_payload.get("zone_id") if isinstance(raw_payload, dict) else None,
+                "raw_timestamp": raw_payload.get("timestamp") if isinstance(raw_payload, dict) else None,
+                "kafka_topic": msg.topic,
+                "kafka_partition": msg.partition,
+                "kafka_offset": msg.offset,
+                "source": "kafka_stream",
+                "ingested_at": datetime.now(timezone.utc).isoformat(),
+                "_is_processed": False,
+            }
+            buffer.append(doc)
+            consumed_total += 1
 
-            if len(batch) >= batch_size or (time.time() - last_flush) >= 2.0:
-                collection.insert_many(batch)
-                total_inserted += len(batch)
-                print(f"[MONGO-SINK] Tersimpan: {total_inserted} pesan mentah ke MongoDB.")
-                batch.clear()
-                last_flush = time.time()
+            if len(buffer) >= batch_size:
+                col.insert_many(buffer)
+                buffer.clear()
+                print(f"[MONGO_SINK] Tersimpan {consumed_total} pesan ke {MONGO_DB}.{MONGO_RAW_COLLECTION}.")
 
+            if max_messages is not None and consumed_total >= max_messages:
+                break
     except KeyboardInterrupt:
-        if batch:
-            collection.insert_many(batch)
-            total_inserted += len(batch)
-        print(f"\n[MONGO-SINK] Dihentikan. Total tersimpan: {total_inserted} dokumen.")
+        print("\n[MONGO_SINK] Dihentikan oleh pengguna.")
     finally:
+        if buffer:
+            col.insert_many(buffer)
+            print(f"[MONGO_SINK] Flush akhir {len(buffer)} pesan (total {consumed_total}).")
         consumer.close()
-
-
-def run_backfill_ingest(filepath: str):
-    if not os.path.exists(filepath):
-        raise FileNotFoundError(f"File backfill tidak ditemukan: {filepath}")
-
-    collection = get_mongo_collection()
-    print(f"[MONGO-BACKFILL] Membaca file {filepath}...")
-
-    batch = []
-    batch_size = 5000
-    total_inserted = 0
-
-    with open(filepath, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            payload = json.loads(line)
-            batch.append(enrich_raw_document(payload, source_mode="backfill_7days"))
-
-            if len(batch) >= batch_size:
-                collection.insert_many(batch)
-                total_inserted += len(batch)
-                print(f"[MONGO-BACKFILL] Progress: {total_inserted} dokumen masuk...")
-                batch.clear()
-
-    if batch:
-        collection.insert_many(batch)
-        total_inserted += len(batch)
-
-    print(f"[MONGO-BACKFILL] Selesai! Total {total_inserted} dokumen historis masuk ke '{MONGO_DB}.raw_telemetry'.")
+        client.close()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Kafka to MongoDB Raw Storage Sink")
-    parser.add_argument(
-        "--backfill-file",
-        default=None,
-        help="Path ke file .jsonl hasil simulator --mode backfill untuk ingest langsung ke MongoDB",
-    )
+    parser = argparse.ArgumentParser(description="Kafka-to-MongoDB Raw Telemetry Sink")
+    parser.add_argument("--jsonl-file", default=None, help="Path file .jsonl untuk mode backfill ke MongoDB")
+    parser.add_argument("--batch-size", type=int, default=200, help="Ukuran batch insert ke MongoDB")
+    parser.add_argument("--max-messages", type=int, default=None, help="Batas jumlah pesan Kafka (opsional)")
     args = parser.parse_args()
 
-    if args.backfill_file:
-        run_backfill_ingest(args.backfill_file)
+    if args.jsonl_file:
+        ingest_from_jsonl(args.jsonl_file, batch_size=args.batch_size)
     else:
-        run_kafka_sink()    
+        consume_kafka_to_mongo(batch_size=args.batch_size, max_messages=args.max_messages)
