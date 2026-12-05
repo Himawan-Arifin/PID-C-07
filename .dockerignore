@@ -1,0 +1,11 @@
+.git
+.env
+.venv
+venv
+__pycache__
+*.pyc
+data
+logs
+mysql_data
+mongo_data
+postgres_data
