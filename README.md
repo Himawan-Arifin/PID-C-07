@@ -28,7 +28,7 @@ Simulator Python (20 perangkat) ──MQTT──▶ Bridge ──▶ Kafka ─�
 ## Struktur Repositori
 
 ```text
-PID-C-XX/
+PID-C-07/
 ├── docker-compose.yml       # Orkestrasi seluruh layanan core stack
 ├── .env.example             # Template variabel lingkungan (tanpa password asli)
 ├── README.md                # Dokumentasi dan panduan menjalankan sistem
