@@ -9,3 +9,7 @@ mysql_data/
 mongo_data/
 postgres_data/
 airflow/logs/
+.venv/
+
+data/
+logs/
