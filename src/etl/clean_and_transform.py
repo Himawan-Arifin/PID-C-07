@@ -12,12 +12,12 @@ from pymongo import MongoClient
 
 load_dotenv()
 
-# Konfigurasi koneksi dari .env
 MONGO_HOST = os.getenv("MONGO_HOST", "localhost")
 MONGO_PORT = int(os.getenv("MONGO_PORT", "27017"))
 MONGO_USER = os.getenv("MONGO_USER", "admin")
 MONGO_PASSWORD = os.getenv("MONGO_PASSWORD", "changeme_mongo")
 MONGO_DB = os.getenv("MONGO_DB", "greenhouse_raw")
+MONGO_RAW_COLLECTION = os.getenv("MONGO_RAW_COLLECTION", "raw_telemetry")
 
 MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
 MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
@@ -33,7 +33,6 @@ POSTGRES_DB = os.getenv("POSTGRES_DB", "greenhouse_dw")
 
 
 def parse_mixed_timestamp(val):
-    """Menstandarkan berbagai format timestamp (ISO UTC, WIB +07:00, Unix epoch) ke UTC."""
     if pd.isna(val):
         return pd.NaT, True
     if isinstance(val, (int, float)):
@@ -47,20 +46,19 @@ def parse_mixed_timestamp(val):
 
 
 def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame | None = None):
-    """Membersihkan 4 jenis data kotor sesuai simulator.py dan menghasilkan metrik audit DQ."""
     total_raw = len(raw_records)
     if total_raw == 0:
         return pd.DataFrame(), pd.DataFrame(), {}
 
-    # Flatten payload JSON (device_id, device_type, zone_id, timestamp, data.*)
     rows = []
     for rec in raw_records:
-        data_payload = rec.get("data") or {}
+        payload = rec.get("raw_payload") if isinstance(rec.get("raw_payload"), dict) else rec
+        data_payload = payload.get("data") or {}
         rows.append({
-            "device_id": rec.get("device_id"),
-            "device_type": rec.get("device_type"),
-            "zone_id": rec.get("zone_id"),
-            "raw_timestamp": rec.get("timestamp"),
+            "device_id": payload.get("device_id"),
+            "device_type": payload.get("device_type"),
+            "zone_id": payload.get("zone_id"),
+            "raw_timestamp": payload.get("timestamp"),
             "ph": data_payload.get("ph"),
             "ec_ms_cm": data_payload.get("ec_ms_cm"),
             "water_temp_c": data_payload.get("water_temp_c"),
@@ -73,18 +71,15 @@ def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame |
 
     df = pd.DataFrame(rows)
 
-    # 1. Standardisasi Timestamp (WIB / UTC / Epoch -> UTC)
     parsed_ts = df["raw_timestamp"].apply(parse_mixed_timestamp)
     df["timestamp_utc"] = [item[0] for item in parsed_ts]
     df["is_non_std_ts"] = [item[1] for item in parsed_ts]
     caught_inconsistent_ts = int(df["is_non_std_ts"].sum())
 
-    # 2. Deteksi & Hapus Duplikat berdasarkan (device_id, timestamp_utc)
     dup_mask = df.duplicated(subset=["device_id", "timestamp_utc"], keep="first")
     caught_duplicate = int(dup_mask.sum())
     df = df[~dup_mask].copy()
 
-    # 3. Deteksi Nilai Null pada field wajib masing-masing tipe perangkat
     null_nutrient = (df["device_type"] == "nutrient") & (
         df[["ph", "ec_ms_cm", "water_temp_c"]].isna().any(axis=1)
     )
@@ -97,7 +92,6 @@ def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame |
     null_mask = null_nutrient | null_climate | null_pump | df["timestamp_utc"].isna()
     caught_missing_null = int(null_mask.sum())
 
-    # 4. Deteksi Nilai di Luar Rentang Fisik (Out-of-Range)
     oor_ph = df["ph"].notna() & ((df["ph"] < 0.0) | (df["ph"] > 14.0))
     oor_ec = df["ec_ms_cm"].notna() & ((df["ec_ms_cm"] < 0.0) | (df["ec_ms_cm"] > 10.0))
     oor_wtemp = df["water_temp_c"].notna() & ((df["water_temp_c"] < 0.0) | (df["water_temp_c"] > 50.0))
@@ -108,12 +102,10 @@ def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame |
     oor_mask = (~null_mask) & (oor_ph | oor_ec | oor_wtemp | oor_atemp | oor_hum | oor_dose)
     caught_out_of_range = int(oor_mask.sum())
 
-    # Pisahkan data kotor ke karantina dan pertahankan data bersih
     dirty_mask = null_mask | oor_mask
     quarantine_df = df[dirty_mask].copy()
     clean_df = df[~dirty_mask].copy()
 
-    # Perkaya dengan Master Data (jika tersedia)
     if master_df is not None and not master_df.empty:
         clean_df = clean_df.merge(master_df, on=["device_id", "zone_id"], how="left")
     else:
@@ -122,11 +114,9 @@ def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame |
         clean_df["ph_min"], clean_df["ph_max"] = 5.50, 6.50
         clean_df["ec_min"], clean_df["ec_max"] = 1.20, 2.40
 
-    # Tandai apakah pembacaan sensor menyimpang dari ambang optimal tanaman
     clean_df["is_ph_alert"] = (clean_df["ph"] < clean_df["ph_min"]) | (clean_df["ph"] > clean_df["ph_max"])
     clean_df["is_ec_alert"] = (clean_df["ec_ms_cm"] < clean_df["ec_min"]) | (clean_df["ec_ms_cm"] > clean_df["ec_max"])
 
-    # Agregasi per Zona per Jam (untuk fact_zone_hourly)
     clean_df["hour_bucket"] = clean_df["timestamp_utc"].dt.floor("h")
     hourly_agg = (
         clean_df.groupby(["zone_id", "crop_id", "hour_bucket"], as_index=False)
@@ -138,7 +128,10 @@ def clean_and_audit_dataframe(raw_records: list[dict], master_df: pd.DataFrame |
             avg_humidity_pct=("humidity_pct", "mean"),
             avg_light_lux=("light_lux", "mean"),
             total_dose_ml=("dose_ml", "sum"),
-            pump_activations=("pump_on", lambda s: int(s.fillna(False).astype(bool).sum())),
+            pump_activations=(
+                "pump_on",
+                lambda s: int(s.infer_objects(copy=False).fillna(False).astype(bool).sum()),
+            ),
             alert_count=("is_ph_alert", lambda s: int((s | clean_df.loc[s.index, "is_ec_alert"]).sum())),
             sample_count=("device_id", "count"),
         )
@@ -209,7 +202,6 @@ def save_audit_to_mysql(source_batch: str, audit: dict):
 
 
 def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
-    """Memuat dimensi dan tabel fakta Star Schema ke PostgreSQL Data Warehouse."""
     if hourly_agg.empty:
         print("[ETL] Tidak ada data bersih untuk dimuat ke Data Warehouse.")
         return
@@ -219,7 +211,6 @@ def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
     )
     cur = conn.cursor()
 
-    # Pastikan skema Star Schema tersedia (idempotent)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS dim_zone (
             zone_id VARCHAR(20) PRIMARY KEY,
@@ -250,7 +241,6 @@ def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
         );
     """)
 
-    # Upsert dim_zone
     zones = master_df[["zone_id", "zone_name", "crop_id", "crop_name"]].drop_duplicates()
     execute_values(
         cur,
@@ -265,7 +255,6 @@ def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
         list(zones.itertuples(index=False, name=None)),
     )
 
-    # Upsert dim_time
     times = pd.DataFrame({"time_id": hourly_agg["hour_bucket"].unique()})
     times["date_only"] = times["time_id"].dt.date
     times["hour_of_day"] = times["time_id"].dt.hour
@@ -280,7 +269,6 @@ def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
         list(times.itertuples(index=False, name=None)),
     )
 
-    # Upsert fact_zone_hourly
     fact_cols = [
         "zone_id", "hour_bucket", "avg_ph", "avg_ec_ms_cm", "avg_water_temp_c",
         "avg_air_temp_c", "avg_humidity_pct", "avg_light_lux", "total_dose_ml",
@@ -320,44 +308,52 @@ def load_to_postgres_dw(hourly_agg: pd.DataFrame, master_df: pd.DataFrame):
 
 
 def run_mongo_etl_pipeline(batch_limit: int = 50000):
-    uri = f"mongodb://{MONGO_USER}:{MONGO_PASSWORD}@{MONGO_HOST}:{MONGO_PORT}/?authSource=admin"
+    if MONGO_USER and MONGO_PASSWORD:
+        uri = f"mongodb://{MONGO_USER}:{MONGO_PASSWORD}@{MONGO_HOST}:{MONGO_PORT}/?authSource=admin"
+    else:
+        uri = f"mongodb://{MONGO_HOST}:{MONGO_PORT}/"
     client = MongoClient(uri)
     db = client[MONGO_DB]
-    raw_col = db["raw_telemetry"]
+    raw_col = db[MONGO_RAW_COLLECTION]
     quarantine_col = db["quarantine_telemetry"]
 
     unprocessed = list(raw_col.find({"_is_processed": False}).limit(batch_limit))
     if not unprocessed:
         print("[ETL] Tidak ada dokumen baru di MongoDB (_is_processed=False).")
+        client.close()
         return
 
     master_df = fetch_mysql_master()
     hourly_agg, quarantine_df, audit = clean_and_audit_dataframe(unprocessed, master_df)
 
-    # Simpan data kotor ke koleksi karantina MongoDB
     if not quarantine_df.empty:
         quarantine_records = quarantine_df.drop(columns=["timestamp_utc"], errors="ignore").to_dict(orient="records")
         quarantine_col.insert_many(quarantine_records)
 
-    # Muat agregasi bersih ke PostgreSQL Data Warehouse & log audit ke MySQL
     load_to_postgres_dw(hourly_agg, master_df)
     save_audit_to_mysql(source_batch=f"mongo_batch_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}", audit=audit)
 
-    # Tandai dokumen di MongoDB sudah diproses
     doc_ids = [doc["_id"] for doc in unprocessed]
     raw_col.update_many({"_id": {"$in": doc_ids}}, {"$set": {"_is_processed": True}})
+    client.close()
 
     print("[ETL] Ringkasan Audit Data Quality:", json.dumps(audit, indent=2))
 
 
-def run_dry_run_file(filepath: str):
-    """Mode uji lokal tanpa database: membaca file .jsonl dari simulator dan mencetak hasil audit DQ."""
+def run_dry_run_file(filepath: str, ground_truth_file: str | None = None):
     with open(filepath, "r", encoding="utf-8") as f:
         records = [json.loads(line) for line in f if line.strip()]
 
     hourly_agg, quarantine_df, audit = clean_and_audit_dataframe(records)
     print("=== HASIL DRY-RUN ETL & DATA QUALITY ===")
     print(json.dumps(audit, indent=2))
+
+    if ground_truth_file and os.path.exists(ground_truth_file):
+        with open(ground_truth_file, "r", encoding="utf-8") as gf:
+            truth = json.load(gf)
+        print("\n=== GROUND TRUTH LOG SIMULATOR ===")
+        print(json.dumps(truth, indent=2))
+
     print("\nContoh 5 baris agregasi per jam (fact_zone_hourly):")
     print(hourly_agg.head(5).to_string(index=False))
 
@@ -365,10 +361,11 @@ def run_dry_run_file(filepath: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ETL Pandas & Data Quality Pipeline")
     parser.add_argument("--dry-run-file", default=None, help="Path file .jsonl untuk uji lokal tanpa database")
+    parser.add_argument("--ground-truth-file", default=None, help="Path file log ground truth (mis. logs/dirty_backfill.json)")
     parser.add_argument("--batch-limit", type=int, default=50000, help="Maksimum dokumen per batch dari MongoDB")
     args = parser.parse_args()
 
     if args.dry_run_file:
-        run_dry_run_file(args.dry_run_file)
+        run_dry_run_file(args.dry_run_file, ground_truth_file=args.ground_truth_file)
     else:
         run_mongo_etl_pipeline(batch_limit=args.batch_limit)
