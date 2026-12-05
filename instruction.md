@@ -53,9 +53,9 @@ python3 src/simulator/simulator.py --mode backfill --days 7 --step-seconds 60
 * **Log ground truth data kotor:** `logs/dirty_backfill.json` (gunakan angka di file ini sebagai pembanding untuk tabel *Data Quality* di `laporan.md`).
 
 ### 3.3 Master Data Tanaman (MySQL) — *Kontrak untuk Spark*
-Spark (`src/spark/streaming_job.py`) sudah dikonfigurasi untuk membaca ambang batas tanaman secara otomatis dari database **`greenhouse_master`** (host: `mysql`, port: `3306`). Agar langsung terhubung tanpa mengubah kode Spark, buat DDL pada berkas **`src/sql/01_mysql_master.sql`** dengan nama tabel dan kolom berikut:
+Spark (`src/spark/streaming_job.py`) membaca ambang batas tanaman dari database **`greenhouse_master`** (host: `mysql`, port: `3306`) melalui view `master_crop` dan `master_zone`. Tabel utama saat ini didefinisikan di **`src/sql/mysql_init.sql`** (`master_crops`, `master_zones`, `master_devices`); view kompatibilitas Spark berada di **`src/sql/mysql/02_spark_compat_views.sql`**. Kolom yang dibutuhkan Spark adalah:
 
-* **Tabel `master_crop`:**
+* **View `master_crop`** (dari tabel `master_crops`):
   * `crop_id` (PK)
   * `crop_name` (VARCHAR)
   * `ph_min`, `ph_max` (DOUBLE)
@@ -63,7 +63,7 @@ Spark (`src/spark/streaming_job.py`) sudah dikonfigurasi untuk membaca ambang ba
   * `water_temp_min`, `water_temp_max` (DOUBLE)
   * `air_temp_min`, `air_temp_max` (DOUBLE)
   * `humidity_min`, `humidity_max` (DOUBLE)
-* **Tabel `master_zone`:**
+* **View `master_zone`** (dari tabel `master_zones`):
   * `zone_id` (PK, isi: `BED-01` s.d. `BED-08`)
   * `crop_id` (FK ke `master_crop.crop_id`)
   * *(opsional: `zone_name`, `tank_capacity_l`)*
@@ -92,18 +92,19 @@ Seluruh hasil pemrosesan *streaming* sudah tersedia secara real-time pada `kafka
 | `greenhouse.recommendations` | Event Tantangan Signature (*dosing* + *cooldown*) | `recommendation_id`, `timestamp`, `zone_id`, `crop_name`, `action`, `recommendation`, `trigger_metric`, `trigger_avg_10m`, `threshold_limit`, `window_start`, `window_end`, `cooldown_seconds` |
 
 ### 4.2 Desain Data Warehouse (Star Schema)
-* Simpan DDL pada berkas terpisah **`src/sql/02_dw_star_schema.sql`** (agar tidak bentrok dengan `01_mysql_master.sql` milik Anggota 2).
+* Simpan DDL pada berkas **`src/sql/dw/02_dw_star_schema.sql`**, terpisah dari DDL MySQL milik Anggota 2.
 * Gunakan kredensial PostgreSQL dari `.env.example` (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, port `5432`).
 * Rancangan tabel utama:
   * **Fakta:** `fact_zone_hourly`, `fact_recommendation`, `fact_alert`
   * **Dimensi:** `dim_zone`, `dim_crop`, `dim_device`, `dim_time`
 * **Segera bagikan skema final tabel fakta & dimensi** setelah selesai dibuat agar:
   * Anggota 2 bisa menyesuaikan target *load* pada Airflow/Pandas.
-  * Anggota 1 bisa menambahkan *sink* dari topik Kafka (`alerts`, `recommendations`, `agg_5m`) langsung ke database untuk kebutuhan panel real-time Grafana.
+  * Dashboard dapat menyimpan output Kafka (`alerts`, `recommendations`, `agg_5m`, `agg_30m`) langsung ke warehouse untuk panel real-time dan historis.
 
 ### 4.3 Dashboard (`src/dashboard/`)
-* **Tampilan Real-Time:** Status pH, EC, suhu, kelembaban, dan cahaya per bed, daftar *alert* aktif, serta log **rekomendasi *dosing* nutrisi/pompa**.
-* **Tampilan Historis:** Tren 7 hari dari Data Warehouse, durasi (menit) pH/EC di luar rentang per bed, dan ringkasan kualitas data.
+* **Tampilan Real-Time:** Status pH, EC, suhu, kelembaban, dan cahaya per bed dari window 5 menit, daftar *alert* dan **rekomendasi *dosing* nutrisi/pompa** terbaru.
+* **Tampilan Historis:** Tren hingga 7 hari dari Data Warehouse, serta ringkasan kualitas data dari audit ETL.
+* **Implementasi:** Aplikasi Flask berada di `src/dashboard/`; consumer Kafka-nya menyimpan agregat window, alert, dan rekomendasi ke PostgreSQL. Seluruh layanan lokal diintegrasikan melalui `docker-compose.yml`.
 
 ---
 

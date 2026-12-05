@@ -1,67 +1,110 @@
-# PID-C-07 — Smart Greenhouse Hidroponik (Topik 3 — Varian A)
+# PID-C-07 — Smart Greenhouse Hidroponik
 
-Pipeline data *end-to-end* untuk pemantauan lingkungan dan rekomendasi *dosing* nutrisi otomatis pada *greenhouse* hidroponik berbasis simulasi IoT.
+Proyek akhir Pengolahan dan Integrasi Data, Topik 3 Varian A. Sistem ini mensimulasikan 20 perangkat pada delapan bed hidroponik, memproses telemetri secara streaming, menyimpan data mentah dan historis, serta menampilkan alert dan rekomendasi dosing.
 
-## Informasi Kelompok
-
-* **Kode Kelompok:** `PID-C-07`
-* **Topik & Varian:** Topik 3 — Smart Greenhouse / Precision Agriculture (**Varian A: Greenhouse Hidroponik**)
-
-| Peran | Anggota (Nama / NIM) | Branch Git | Komponen Utama |
-| :--- | :--- | :--- | :--- |
-| **Ingestion & Streaming** | `[Muhammad Himawan Arifin / 245150300111029]` | `Ingestion & Real-time Stream` | Simulator Python (stream & backfill 7 hari), injeksi data kotor + *logging*, Mosquitto MQTT, Bridge MQTT→Kafka, Spark Structured Streaming (window 5 & 30 mnt, alert, rekomendasi *dosing* + *cooldown*) |
-| **Storage, ETL & Data Quality** | `[Muhammad Arya Rajendra / 245150300111032]` | `Storage, Batch ETL & Data Quality` | Konfigurasi MongoDB (*raw*) & MySQL (*master data* tanaman), Airflow DAG, skrip ETL Pandas untuk deteksi & pembersihan data kotor |
-| **Data Warehouse, Dashboard & Integration** | `[Muhammad Fadly Nur Hidayat / 245150300111050]` | `Data Warehouse, Dashboard & Infra` | Desain dan implementasi Star Schema Data Warehouse, perancangan dashboard real-time dan historis (Grafana/Flask), integrasi penuh `docker-compose.yml`, pengujian reprodusibilitas |
-
-## Ringkasan Arsitektur
+## Arsitektur
 
 ```text
-Simulator Python (20 perangkat) ──MQTT──▶ Bridge ──▶ Kafka ──▶ Spark Structured Streaming ──▶ Alert & Rekomendasi Dosing
-                                                       │                                              │
-                                                       ▼                                              ▼
-                                                 MongoDB (raw)                                    Dashboard
-                                                       │                                       (Grafana / Flask)
-                                                       ▼                                              ▲
-  MySQL (master data) ──▶ Airflow DAG: ETL Pandas + Data Quality ──▶ Data Warehouse (Star Schema) ────┘
+Simulator → Mosquitto MQTT → Bridge → Kafka → Spark Structured Streaming
+                                       ├── MongoDB (raw) → Airflow + Pandas → PostgreSQL DW
+                                       └── Agregat / alert / rekomendasi → Dashboard + PostgreSQL DW
+MySQL (master data tanaman, zona, perangkat, audit data quality)
 ```
 
-## Struktur Repositori
+Komponen dashboard dibuat dengan Flask. Consumer Kafka di dashboard menyimpan window agregat 5/30 menit, alert, dan rekomendasi ke PostgreSQL. Dashboard membaca data live dari fakta window dan data historis per jam dari fakta yang diisi ETL.
 
-```text
-PID-C-07/
-├── docker-compose.yml       # Orkestrasi seluruh layanan core stack
-├── .env.example             # Template variabel lingkungan (tanpa password asli)
-├── README.md                # Dokumentasi dan panduan menjalankan sistem
-├── laporan.md               # Proposal W1 & laporan akhir proyek
-├── slides.pdf               # Slide presentasi (W6)
-├── video-demo.link          # Tautan video demo maks. 5 menit (W6)
-├── refleksi/                # Refleksi individu (NIM_Nama.md)
-└── src/
-    ├── simulator/           # Simulator 20 perangkat & generator backfill 7 hari
-    ├── bridge/              # MQTT-to-Kafka bridge
-    ├── spark/               # Spark Structured Streaming & rule-based dosing
-    ├── dags/                # Airflow DAG & skrip ETL Pandas (data quality)
-    ├── sql/                 # DDL MySQL (master data) & Data Warehouse (star schema)
-    └── dashboard/           # Konfigurasi Grafana / aplikasi Flask
-```
+## Menjalankan lokal
 
-## Cara Menjalankan (Target Integrasi)
+Persyaratan: Docker Desktop aktif dan Docker Compose v2 tersedia. Jalankan perintah berikut dari folder repositori.
 
-> **Status W1:** Kerangka repositori dan simulator telah disiapkan. Integrasi penuh `docker compose up` akan diperbarui bertahap pada W3 dan W5.
+1. Siapkan konfigurasi lokal:
 
-1. Salin berkas konfigurasi lingkungan:
-   ```bash
-   cp .env.example .env
+   ```powershell
+   Copy-Item .env.example .env
    ```
-2. Jalankan seluruh layanan dengan Docker Compose:
-   ```bash
+
+   Compose membaca `.env`, bukan `.env.example`. Password dalam contoh adalah kredensial lokal untuk development saja, bukan rahasia atau untuk produksi. Ganti nilainya di `.env` sebelum menyalakan layanan jika ingin memakai password sendiri, dan jangan commit `.env`.
+
+2. Validasi konfigurasi dan bangun/jalankan stack:
+
+   ```powershell
+   docker compose config --quiet
    docker compose up -d --build
+   docker compose ps
    ```
-3. Daftar port layanan lokal *(kontrak awal)*:
-   * **MQTT Broker (Mosquitto):** `1883`
-   * **Kafka:** `9092`
-   * **MongoDB:** `27017`
-   * **MySQL (Master Data):** `3306`
-   * **PostgreSQL (Data Warehouse):** `5432`
-   * **Airflow Webserver:** `8080`
-   * **Dashboard (Grafana / Flask):** `3000`
+
+   Build Spark mengunduh Kafka connector saat pembuatan image, sehingga build pertama memerlukan koneksi internet. Tunggu layanan berstatus sehat/berjalan.
+
+3. Buka antarmuka:
+
+   | Layanan | URL lokal | Login default dari `.env.example` |
+   |---|---|---|
+   | Dashboard | http://localhost:3000 | Tidak perlu login |
+   | Airflow | http://localhost:8080 | `admin` / `pidc07_local_airflow_2026` |
+   | Kafka | `localhost:9092` | — |
+   | MongoDB | `localhost:27017` | User/password di `.env` |
+   | MySQL master | `localhost:3306` | User/password di `.env` |
+   | PostgreSQL warehouse | `localhost:5432` | User/password di `.env` |
+
+   Dashboard live menampilkan window 5 menit dari Spark; metrik akan muncul setelah Spark memproses pesan dan mengirim hasil ke Kafka. Tren historis per jam terisi setelah ada data di MongoDB dan Airflow ETL berhasil dijalankan.
+
+## Membuat dan memuat backfill 7 hari
+
+Backfill historis dibuat terpisah dari simulator streaming agar pengguna dapat memilih kapan menjalankan beban data yang lebih besar.
+
+1. Buat berkas JSONL (interval 60 detik menghasilkan kira-kira 201 ribu baris untuk 7 hari):
+
+   ```powershell
+   docker compose run --rm simulator python -u simulator.py --mode backfill --days 7 --step-seconds 60 --output /app/data/backfill_7days.jsonl --log-file /app/logs/dirty_backfill.json
+   ```
+
+2. Muat berkas backfill ke koleksi raw MongoDB:
+
+   ```powershell
+   docker compose run --rm mongo-sink python -u mongo_sink.py --backfill-file /app/data/backfill_7days.jsonl
+   ```
+
+3. Default `ETL_BATCH_LIMIT=250000` cukup untuk satu batch backfill 7 hari dengan interval 60 detik. Jika mengubah nilainya di `.env`, jalankan ulang `docker compose up -d` agar scheduler menerima konfigurasi baru. Buka Airflow, jalankan DAG `greenhouse_hydroponic_etl_dq` secara manual, lalu pantau task `clean_transform_and_load_dw`. DAG juga dijadwalkan setiap jam. Hasil ringkasan audit muncul di dashboard setelah ETL sukses.
+
+File backfill dan log berada di folder lokal `data` dan `logs` (diabaikan Git). Spark menggunakan checkpoint lokal container; ETL historis membaca dokumen MongoDB yang belum diproses.
+
+## Warehouse dan dashboard
+
+DDL PostgreSQL ada di `src/sql/dw/02_dw_star_schema.sql`. Star schema menyediakan dimensi `dim_zone`, `dim_crop`, `dim_device`, `dim_time` serta fakta `fact_zone_hourly`, `fact_zone_window`, `fact_recommendation`, dan `fact_alert`. `fact_zone_hourly` mempertahankan bentuk kolom yang digunakan skrip ETL Pandas.
+
+Dashboard menampilkan:
+
+- status pH, EC, suhu air/udara, kelembapan, dan cahaya per bed dari window 5 menit;
+- tren historis pH dan EC per jam hingga 7 hari;
+- alert dan rekomendasi dosing terbaru, termasuk nilai pemicu dan cooldown;
+- jumlah data kotor dari audit ETL terakhir di MySQL.
+
+## Menghentikan dan menyimpan data
+
+```powershell
+docker compose down
+```
+
+Volume MongoDB, MySQL, PostgreSQL, dan metadata Airflow tetap disimpan. Perintah `docker compose down -v` menghapus semua volume persisten termasuk data database; gunakan hanya bila memang ingin menginisialisasi ulang database.
+
+## Struktur utama
+
+```text
+docker-compose.yml
+src/
+├── airflow/       # image dan inisialisasi Airflow
+├── bridge/        # MQTT-to-Kafka
+├── dashboard/     # Flask, consumer output Kafka, UI dan API
+├── dags/          # Airflow DAG
+├── etl/           # MongoDB sink dan ETL Pandas
+├── simulator/     # simulator 20 perangkat dan backfill
+├── spark/         # Spark Structured Streaming dan rekomendasi dosing
+└── sql/
+    ├── dw/        # DDL PostgreSQL star schema
+    ├── mysql_init.sql
+    └── mysql/         # compatibility view untuk lookup threshold Spark
+```
+
+## Tim dan pengungkapan AI
+
+Peran dan anggota kelompok tercantum di bagian informasi kelompok dalam `laporan.md`. Bagian proyek yang dibantu AI generatif serta alat yang digunakan juga diungkapkan di laporan.

@@ -130,39 +130,48 @@ Simulator menyisipkan 4 jenis data kotor secara terkontrol (default `DIRTY_RATE=
 ## 5. Rancangan Awal Data Warehouse (Star Schema)
 
 * **Tabel Fakta:**
-  * `fact_zone_hourly`: Agregasi rata-rata parameter per zona per jam dan durasi (menit) pH/EC di luar rentang normal.
-  * `fact_recommendation`: Riwayat *event* rekomendasi *dosing* (*pH up/down*, *tambah nutrisi/air*), nilai pemicu, dan status *cooldown*.
+  * `fact_zone_hourly`: Agregasi rata-rata parameter per zona per jam, total dosis, aktivasi pompa, dan jumlah alert dari ETL Pandas.
+  * `fact_zone_window`: Agregasi streaming per zona untuk window 5 dan 30 menit, termasuk nilai rata-rata, total dosis, dan hitungan sampel.
+  * `fact_recommendation`: Riwayat *event* rekomendasi *dosing* (*pH up/down*, *tambah nutrisi/air*), nilai pemicu, dan durasi *cooldown*.
   * `fact_alert`: Riwayat peringatan *real-time* saat parameter melampaui ambang batas tanaman.
 * **Tabel Dimensi:**
-  * `dim_zone` (`zone_id`, nama bed, kapasitas tangki)
-  * `dim_crop` (`crop_id`, nama tanaman, `ph_min`, `ph_max`, `ec_min`, `ec_max`, disinkronkan dari MySQL)
+  * `dim_zone` (`zone_id`, nama bed, `crop_id`, `crop_name`)
+  * `dim_crop` (`crop_id`, nama tanaman, ambang pH/EC/suhu/kelembapan)
   * `dim_device` (`device_id`, `device_type`, `zone_id`)
-  * `dim_time` (`time_id`, tanggal, jam, hari, siang/malam)
+  * `dim_time` (`time_id`, tanggal, jam, hari dalam minggu)
+
+DDL star schema PostgreSQL berada di `src/sql/dw/02_dw_star_schema.sql`. Tabel `fact_zone_hourly` mempertahankan kolom yang digunakan ETL Pandas; output Kafka dari Spark disimpan dashboard ke `fact_zone_window`, `fact_alert`, dan `fact_recommendation`. Dashboard Flask menampilkan window live, tren historis per jam, event alert/rekomendasi, serta audit data quality terakhir dari MySQL.
 
 ---
 
-## 6. Ringkasan Data Quality *(Diisi pada W5–W6)*
+## 6. Ringkasan Data Quality
 
-| Jenis Data Kotor | Jumlah Disisipkan (Log Simulator) | Jumlah Tertangkap (ETL Pandas) | Penanganan |
+Hasil backfill tujuh hari (`logs/dirty_backfill.json`, interval 60 detik): 201.620 event dibuat dan 204.131 pesan dikirim, termasuk pesan duplikat. Audit dry-run Pandas pada file backfill yang sama menghasilkan 196.642 record bersih dan menangkap seluruh 10.034 injeksi data kotor.
+
+| Jenis Data Kotor | Jumlah Disisipkan (Ground Truth Simulator) | Jumlah Tertangkap (ETL Pandas, dry-run backfill) | Penanganan |
 | :--- | :---: | :---: | :--- |
-| Nilai di luar rentang fisik (*Out-of-Range*) | *TBD* | *TBD* | *Filter / flagging* |
-| Nilai hilang (`null`) | *TBD* | *TBD* | *Imputasi / drop* |
-| Format waktu tidak konsisten (Epoch / WIB) | *TBD* | *TBD* | *Normalisasi ke ISO UTC* |
-| Pesan duplikat | *TBD* | *TBD* | *Deduplikasi berdasarkan `(device_id, timestamp)`* |
+| Nilai di luar rentang fisik (*Out-of-Range*) | 2.465 | 2.465 | Dikarantina dan tidak dimuat ke fakta bersih |
+| Nilai hilang (`null`) | 2.513 | 2.513 | Dikarantina karena parameter wajib perangkat hilang |
+| Format waktu tidak konsisten (Epoch / WIB) | 2.545 | 2.545 | Diparse dan dinormalisasi ke UTC; record tetap dapat dipakai |
+| Pesan duplikat | 2.511 | 2.511 | Dihapus dengan deduplikasi `(device_id, timestamp_utc)`, simpan kemunculan pertama |
+
+Jumlah kategori yang tertangkap berjumlah 10.034. Dari 204.131 pesan backfill, 7.489 record dikarantina/dihapus (2.465 out-of-range, 2.513 null, 2.511 duplikat), sedangkan 2.545 timestamp nonstandar berhasil dinormalisasi dan dipertahankan; hasilnya 196.642 record bersih. Angka audit ETL Airflow yang membaca MongoDB saat streaming berlangsung mencakup data streaming dan backfill, sehingga angka pembanding ground truth backfill di tabel ini diambil dari dry-run pada file backfill saja.
 
 ---
 
-## 7. Hasil Tantangan Signature *(Diisi pada W5–W6)*
+## 7. Hasil Tantangan Signature
 
-*(Akan diisi dengan bukti eksekusi rekomendasi dosing nutrisi/pompa, penelusuran ke data pemicu 10 menit, dan validasi mekanisme cooldown.)*
+Dashboard dan `fact_recommendation` menerima event hasil aturan Spark untuk keempat kondisi signature: `PH_DOWN` di BED-01, `ADD_NUTRIENT` di BED-02, `PH_UP` di BED-03, dan `ADD_WATER` di BED-04. Pada pemeriksaan runtime, tercatat dua event untuk masing-masing aksi (delapan event total); semua event membawa nilai pemicu rata-rata 10 menit, ambang, dan `cooldown_seconds=900`. Nilai ini membuktikan rekomendasi mengikuti ambang MySQL/default dan mencatat cooldown 15 menit; event berikut untuk aksi dan zona sama ditahan selama cooldown.
 
 ---
 
-## 8. Tiga Temuan Berbasis Data *(Diisi pada W6)*
+## 8. Tiga Temuan Berbasis Data
 
-1. *(Temuan 1 — mis. zona yang paling sering berada di luar rentang optimal)*
-2. *(Temuan 2 — mis. total rekomendasi dosing per zona per hari)*
-3. *(Temuan 3 — mis. korelasi pola iklim siang-malam terhadap stabilitas nutrisi)*
+Snapshot warehouse saat verifikasi runtime (backfill tujuh hari, agregat per jam):
+
+1. **Zona dengan kondisi nutrisi paling sering di luar rentang:** BED-04 mencatat 8.235 sampel pH/EC di luar rentang; berikutnya BED-03 sebanyak 8.185, BED-01 sebanyak 7.928, dan BED-02 sebanyak 5.259. BED-05 sampai BED-08 tidak memiliki sampel pH/EC di luar rentang pada snapshot ini.
+2. **Rekomendasi dosing:** keempat aksi signature muncul masing-masing dua kali pada empat bed drift: pH down (BED-01), tambah nutrisi (BED-02), pH up (BED-03), dan tambah air (BED-04). Total delapan event yang tercatat memakai cooldown 900 detik.
+3. **Perbedaan pola siang dan malam:** rata-rata suhu udara pada jam lokal 06.00–17.59 adalah 26,22 °C, dibanding 20,56 °C pada 18.00–05.59. Kelembapan rata-rata turun dari 77,80% malam menjadi 62,76% siang, sementara cahaya rata-rata naik dari 7,8 lux malam menjadi 28.898,2 lux siang, sesuai pola harian simulator.
 
 ---
 
@@ -170,4 +179,5 @@ Simulator menyisipkan 4 jenis data kotor secara terkontrol (default `DIRTY_RATE=
 
 Bagian berikut dalam proyek ini menggunakan bantuan alat AI generatif (`[Gemini]`):
 * Penyusunan kerangka awal dokumentasi (`README.md`, `laporan.md`) dan desain struktur simulator.
+* Implementasi dashboard Flask, consumer output Kafka ke warehouse, DDL star schema PostgreSQL, serta integrasi Docker Compose dibantu Microsoft Copilot.
 * *(Tambahkan komponen lain yang dibantu AI selama pengerjaan W2–W6; seluruh kode telah direview, diuji, dan dipahami oleh masing-masing penanggung jawab komponen.)*

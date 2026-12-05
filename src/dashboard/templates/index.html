@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1713">
+  <title>Greenhouse Monitor | PID-C-07</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/">
+        <span class="brand-mark">G</span>
+        <span><strong>Greenhouse</strong><small>PID-C-07 · Varian A</small></span>
+      </a>
+      <div class="side-label">MONITORING</div>
+      <a class="nav-link active" href="#overview"><span>◫</span> Ringkasan</a>
+      <a class="nav-link" href="#history"><span>⌁</span> Data historis</a>
+      <a class="nav-link" href="#events"><span>◎</span> Alert & rekomendasi</a>
+      <div class="sidebar-note">
+        <span class="live-dot"></span>
+        <div><strong>Local IoT pipeline</strong><small>MQTT · Kafka · Spark</small></div>
+      </div>
+      <div class="sidebar-footer">Pengolahan dan Integrasi Data<br>Smart Hydroponic Greenhouse</div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">SMART AGRICULTURE / TOPIK 3</div>
+          <h1>Greenhouse overview</h1>
+          <p>Pemantauan kondisi nutrisi dan iklim per bed tanaman.</p>
+        </div>
+        <div class="topbar-status"><span class="live-dot"></span><span id="connection-status">Menghubungkan...</span><span class="divider"></span><span id="last-updated">—</span></div>
+      </header>
+
+      <section id="overview" class="summary-grid">
+        <article class="summary-card">
+          <div class="summary-label">ZONA TERPANTAU</div>
+          <div class="summary-value" id="zone-count">—<span class="summary-unit">bed</span></div>
+          <div class="summary-foot">Greenhouse hidroponik</div>
+        </article>
+        <article class="summary-card">
+          <div class="summary-label">ALERT TERBARU</div>
+          <div class="summary-value" id="alert-count">—<span class="summary-unit">event</span></div>
+          <div class="summary-foot">Riwayat dari Spark Streaming</div>
+        </article>
+        <article class="summary-card">
+          <div class="summary-label">REKOMENDASI TERBARU</div>
+          <div class="summary-value" id="recommendation-count">—<span class="summary-unit">event</span></div>
+          <div class="summary-foot">Rule pH / EC dengan cooldown</div>
+        </article>
+        <article class="summary-card quality-card">
+          <div class="summary-label">DATA QUALITY TERAKHIR</div>
+          <div class="summary-value" id="dq-count">—<span class="summary-unit">kotor</span></div>
+          <div class="summary-foot" id="dq-detail">Menunggu hasil Airflow ETL</div>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div><div class="eyebrow">LIVE TELEMETRY</div><h2>Status zona</h2></div>
+          <div class="legend"><span class="live-dot"></span> Window 5 menit</div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>ZONA / TANAMAN</th><th>pH</th><th>EC (mS/cm)</th><th>SUHU AIR</th><th>SUHU UDARA</th><th>RH</th><th>CAHAYA</th><th>UPDATE</th></tr>
+            </thead>
+            <tbody id="zone-rows"><tr><td class="empty-state" colspan="8">Menunggu data agregasi dari Spark...</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="history" class="panel">
+        <div class="section-heading history-heading">
+          <div><div class="eyebrow">WAREHOUSE · HISTORICAL</div><h2>Tren pH & EC</h2></div>
+          <div class="filters">
+            <label for="zone-filter">Zona</label>
+            <select id="zone-filter"><option value="">Semua zona</option></select>
+            <label for="days-filter">Periode</label>
+            <select id="days-filter"><option value="7">7 hari</option><option value="3">3 hari</option><option value="1">24 jam</option></select>
+          </div>
+        </div>
+        <div class="chart-grid">
+          <div class="chart-card"><div class="chart-title"><span>Rata-rata pH per jam</span><span class="chart-unit">TARGET 5.5–6.5</span></div><canvas id="ph-chart" height="180"></canvas></div>
+          <div class="chart-card"><div class="chart-title"><span>Rata-rata EC per jam</span><span class="chart-unit">TARGET 1.2–2.4 mS/cm</span></div><canvas id="ec-chart" height="180"></canvas></div>
+        </div>
+        <p id="history-empty" class="chart-empty" hidden>Belum ada data historis. Jalankan backfill dan Airflow ETL untuk mengisi warehouse.</p>
+      </section>
+
+      <section id="events" class="event-grid">
+        <article class="panel event-panel">
+          <div class="section-heading"><div><div class="eyebrow">STREAMING ALERTS</div><h2>Alert terbaru</h2></div><span class="event-count" id="alert-list-count">0</span></div>
+          <div id="alert-list" class="event-list"><div class="empty-state">Belum ada alert.</div></div>
+        </article>
+        <article class="panel event-panel">
+          <div class="section-heading"><div><div class="eyebrow">SIGNATURE CHALLENGE</div><h2>Rekomendasi dosing</h2></div><span class="event-count" id="recommendation-list-count">0</span></div>
+          <div id="recommendation-list" class="event-list"><div class="empty-state">Belum ada rekomendasi.</div></div>
+        </article>
+      </section>
+
+      <footer class="page-footer">PID-C-07 · Dashboard membaca agregat dan event dari PostgreSQL Data Warehouse.</footer>
+    </main>
+  </div>
+  <script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+</body>
+</html>
