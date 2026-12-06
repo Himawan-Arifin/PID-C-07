@@ -75,7 +75,7 @@ def consume_kafka_to_mongo(batch_size: int = 200, max_messages: int | None = Non
     consumer = KafkaConsumer(
         KAFKA_TOPIC_RAW,
         bootstrap_servers=servers,
-        group_id=os.getenv("KAFKA_MONGO_GROUP_ID", "pid-c-07-mongo-raw-sink"),
+        group_id=os.getenv("KAFKA_MONGO_GROUP_ID", "mongo-raw-sink-group"),
         auto_offset_reset="earliest",
         enable_auto_commit=True,
         value_deserializer=lambda v: json.loads(v.decode("utf-8")),

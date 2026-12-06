@@ -54,7 +54,7 @@ h2 { font-size: 17px; }
 .legend { color: var(--muted); font-size: 10px; }
 .legend .live-dot { margin-right: 7px; vertical-align: 1px; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; min-width: 760px; border-collapse: collapse; }
+table { width: 100%; min-width: 1020px; border-collapse: collapse; }
 th { padding: 10px 9px; color: #789385; text-align: left; font-size: 9px; font-weight: 700; letter-spacing: .7px; white-space: nowrap; border-bottom: 1px solid var(--border); }
 td { padding: 12px 9px; color: #d3e2d7; font-size: 11px; white-space: nowrap; border-bottom: 1px solid rgba(209,232,214,.055); }
 tbody tr:last-child td { border-bottom: 0; }
