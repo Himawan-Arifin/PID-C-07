@@ -57,7 +57,12 @@ DEFAULT_THRESHOLDS = {
 }
 
 # Cache ambang MySQL & state cooldown di driver
-_threshold_cache = {"data": DEFAULT_THRESHOLDS, "last_refresh": 0.0, "mysql_warned": False}
+_threshold_cache = {
+    "data": DEFAULT_THRESHOLDS,
+    "last_refresh": 0.0,
+    "mysql_warned": False,
+    "mysql_loaded": False,
+}
 _last_recommendation_ts = {}  # key: (zone_id, action) -> epoch seconds
 _kafka_producer = None
 
@@ -122,10 +127,29 @@ def get_zone_thresholds():
         conn.close()
 
         if rows:
-            loaded = {r["zone_id"]: r for r in rows}
+            num_keys = (
+                "ph_min",
+                "ph_max",
+                "ec_min",
+                "ec_max",
+                "water_temp_min",
+                "water_temp_max",
+                "air_temp_min",
+                "air_temp_max",
+                "humidity_min",
+                "humidity_max",
+            )
+            loaded = {
+                r["zone_id"]: {
+                    **r,
+                    **{k: float(r[k]) for k in num_keys if r.get(k) is not None},
+                }
+                for r in rows
+            }
             _threshold_cache["data"] = {**DEFAULT_THRESHOLDS, **loaded}
-            if _threshold_cache["mysql_warned"]:
+            if not _threshold_cache["mysql_loaded"] or _threshold_cache["mysql_warned"]:
                 print(f"[SPARK] Berhasil memuat {len(rows)} ambang zona dari MySQL.")
+                _threshold_cache["mysql_loaded"] = True
                 _threshold_cache["mysql_warned"] = False
             return _threshold_cache["data"]
     except Exception as e:
