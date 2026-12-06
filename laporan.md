@@ -3,9 +3,9 @@
 
 * **Kelompok:** `PID-C-07`
 * **Anggota:**
-  1. `[Muhammad Himawan Arifin]` (`[245150300111029]`) — Ingestion & Streaming
-  2. `[Muhammad Arya Rajendra]` (`245150300111032`) — Storage, ETL & Data Quality
-  3. `[Muhammad Fadly Nur Hidayat]` (`[245150300111050]`) — Data Warehouse, Dashboard & Integration
+  1. `Muhammad Himawan Arifin` (`245150300111029`) — Ingestion & Streaming
+  2. `Muhammad Arya Rajendra` (`245150300111032`) — Storage, ETL & Data Quality
+  3. `Muhammad Fadly Nur Hidayat` (`245150300111050`) — Data Warehouse, Dashboard & Integration
 
 ---
 
@@ -36,7 +36,7 @@ flowchart LR
     MYSQL --> AIRFLOW["Airflow DAG<br/>(ETL Pandas +<br/>Data Quality)"]
     MONGO --> AIRFLOW
 
-    AIRFLOW --> DW["Data Warehouse<br/>(Star Schema:<br/>PostgreSQL / MySQL)"]
+    AIRFLOW --> DW["Data Warehouse<br/>(Star Schema:<br/>PostgreSQL)"]
     SPARK -->|Alert & Rekomendasi| DW
     SPARK -->|Metrik Real-Time| DASH["Dashboard<br/>(Grafana / Flask)"]
     DW -->|Analitik Historis| DASH
@@ -121,9 +121,9 @@ Simulator menyisipkan 4 jenis data kotor secara terkontrol (default `DIRTY_RATE=
 
 | Anggota | Peran | Tanggung Jawab Utama | Branch Git |
 | :--- | :--- | :--- | :--- |
-| `[Muhammad Himawan Arifin / 245150300111029]` | Ingestion & Streaming | Simulator Python (stream & backfill 7 hari), injeksi data kotor + *logging*, Mosquitto MQTT, Bridge MQTT→Kafka, Spark Structured Streaming (window 5 & 30 mnt, alert, rekomendasi *dosing* + *cooldown*) | `streaming` |
-| `[Muhammad Arya Rajendra / 245150300111032]` | Storage, ETL & Data Quality | Konfigurasi MongoDB (*raw*) & MySQL (*master data* tanaman), Airflow DAG, skrip ETL Pandas untuk deteksi & pembersihan data kotor | `etl` |
-| `[Muhammad Fadly Nur Hidayat / 245150300111050]` | Data Warehouse, Dashboard & Integration | Desain dan implementasi Star Schema Data Warehouse, Perancangan dashboard real-time dan historis (Grafana/Flask), integrasi penuh `docker-compose.yml`, pengujian reprodusibilitas | `dashboard` |
+| `Muhammad Himawan Arifin / 245150300111029` | Ingestion & Streaming | Simulator Python (stream & backfill 7 hari), injeksi data kotor + *logging*, Mosquitto MQTT, Bridge MQTT→Kafka, Spark Structured Streaming (window 5 & 30 mnt, alert, rekomendasi *dosing* + *cooldown*) | `streaming` |
+| `Muhammad Arya Rajendra / 245150300111032` | Storage, ETL & Data Quality | Konfigurasi MongoDB (*raw*) & MySQL (*master data* tanaman), Airflow DAG, skrip ETL Pandas untuk deteksi & pembersihan data kotor | `etl` |
+| `Muhammad Fadly Nur Hidayat / 245150300111050` | Data Warehouse, Dashboard & Integration | Desain dan implementasi Star Schema Data Warehouse, Perancangan dashboard real-time dan historis (Grafana/Flask), integrasi penuh `docker-compose.yml`, pengujian reprodusibilitas | `dashboard` |
 
 ---
 
@@ -141,6 +141,18 @@ Simulator menyisipkan 4 jenis data kotor secara terkontrol (default `DIRTY_RATE=
   * `dim_time` (`time_id`, tanggal, jam, hari dalam minggu)
 
 DDL star schema PostgreSQL berada di `src/sql/dw/02_dw_star_schema.sql`. Tabel `fact_zone_hourly` mempertahankan kolom yang digunakan ETL Pandas; output Kafka dari Spark disimpan dashboard ke `fact_zone_window`, `fact_alert`, dan `fact_recommendation`. Dashboard Flask menampilkan window live, tren historis per jam, event alert/rekomendasi, serta audit data quality terakhir dari MySQL.
+
+Untuk KPI Varian A, Spark juga menghitung `ph_oor_minutes` dan `ec_oor_minutes` pada window 5 dan 30 menit berdasarkan jumlah sampel di luar ambang dibagi 60 (asumsi satu sampel sensor nutrisi per detik). Nilai window 5 menit disimpan pada `fact_zone_window` dan ditampilkan per bed pada tabel live dashboard. Karena dihitung dari sampel, nilainya adalah estimasi durasi dalam window, bukan pengukuran kontinu.
+
+Snapshot window live yang tersimpan di warehouse dengan `time_id` 6 Desember 2026 pukul 13.25 UTC (20.25 WIB):
+
+| Bed | pH di luar rentang (menit/5m) | EC di luar rentang (menit/5m) |
+| :--- | ---: | ---: |
+| BED-01 | 3,00 | 0,00 |
+| BED-02 | 0,00 | 2,97 |
+| BED-03 | 2,92 | 0,00 |
+| BED-04 | 0,00 | 3,00 |
+| BED-05–BED-08 | 0,00 | 0,00 |
 
 ---
 
@@ -161,23 +173,32 @@ Jumlah kategori yang tertangkap berjumlah 10.034. Dari 204.131 pesan backfill, 7
 
 ## 7. Hasil Tantangan Signature
 
-Dashboard dan `fact_recommendation` menerima event hasil aturan Spark untuk keempat kondisi signature: `PH_DOWN` di BED-01, `ADD_NUTRIENT` di BED-02, `PH_UP` di BED-03, dan `ADD_WATER` di BED-04. Pada pemeriksaan runtime, tercatat dua event untuk masing-masing aksi (delapan event total); semua event membawa nilai pemicu rata-rata 10 menit, ambang, dan `cooldown_seconds=900`. Nilai ini membuktikan rekomendasi mengikuti ambang MySQL/default dan mencatat cooldown 15 menit; event berikut untuk aksi dan zona sama ditahan selama cooldown.
+Dashboard dan `fact_recommendation` menerima event hasil aturan Spark untuk keempat kondisi signature: `PH_DOWN` di BED-01, `ADD_NUTRIENT` di BED-02, `PH_UP` di BED-03, dan `ADD_WATER` di BED-04. Pada snapshot warehouse tanggal 6 Desember 2026 (pengelompokan berdasarkan tanggal UTC), tercatat 203 rekomendasi pada tanggal tersebut: 52 `PH_DOWN` di BED-01, 47 `ADD_NUTRIENT` di BED-02, 52 `PH_UP` di BED-03, dan 52 `ADD_WATER` di BED-04. Secara keseluruhan, terdapat 383 event pada tanggal 5–6 Desember yang tersimpan saat pemeriksaan; event terbaru saat itu bertimestamp 6 Desember 2026 pukul 13.33.45 UTC. Setiap event membawa nilai pemicu rata-rata 10 menit, ambang, waktu window, dan `cooldown_seconds=900`; log Spark memperlihatkan event berulang ditahan selama cooldown. Jumlah ini merupakan snapshot runtime yang terus berubah saat simulator berjalan. Presentasi PDF dipertahankan sesuai permintaan kelompok dan menampilkan snapshot pengujian lebih awal sebanyak delapan event.
 
 ---
 
 ## 8. Tiga Temuan Berbasis Data
 
-Snapshot warehouse saat verifikasi runtime (backfill tujuh hari, agregat per jam):
+Snapshot warehouse saat verifikasi runtime (backfill tujuh hari, agregat per jam; hitungan rekomendasi menggunakan tanggal UTC):
 
 1. **Zona dengan kondisi nutrisi paling sering di luar rentang:** BED-04 mencatat 8.235 sampel pH/EC di luar rentang; berikutnya BED-03 sebanyak 8.185, BED-01 sebanyak 7.928, dan BED-02 sebanyak 5.259. BED-05 sampai BED-08 tidak memiliki sampel pH/EC di luar rentang pada snapshot ini.
-2. **Rekomendasi dosing:** keempat aksi signature muncul masing-masing dua kali pada empat bed drift: pH down (BED-01), tambah nutrisi (BED-02), pH up (BED-03), dan tambah air (BED-04). Total delapan event yang tercatat memakai cooldown 900 detik.
+2. **Rekomendasi dosing per zona per hari:** query `fact_recommendation` menunjukkan 180 event pada 5 Desember UTC (BED-01: 45, BED-02: 42, BED-03: 47, BED-04: 46) dan 203 event pada 6 Desember UTC sampai event terakhir yang tersimpan ketika snapshot diambil (BED-01: 52, BED-02: 47, BED-03: 52, BED-04: 52). Keempat aksi sesuai bed drift dan memakai cooldown 900 detik.
+
+   ```sql
+   SELECT (event_time AT TIME ZONE 'UTC')::date AS event_day_utc,
+          zone_id, action, COUNT(*) AS recommendations
+   FROM fact_recommendation
+   GROUP BY (event_time AT TIME ZONE 'UTC')::date, zone_id, action
+   ORDER BY event_day_utc, zone_id, action;
+   ```
 3. **Perbedaan pola siang dan malam:** rata-rata suhu udara pada jam lokal 06.00–17.59 adalah 26,22 °C, dibanding 20,56 °C pada 18.00–05.59. Kelembapan rata-rata turun dari 77,80% malam menjadi 62,76% siang, sementara cahaya rata-rata naik dari 7,8 lux malam menjadi 28.898,2 lux siang, sesuai pola harian simulator.
 
 ---
 
 ## 9. Pernyataan Penggunaan AI Generatif
 
-Bagian berikut dalam proyek ini menggunakan bantuan alat AI generatif (`[Gemini]`):
-* Penyusunan kerangka awal dokumentasi (`README.md`, `laporan.md`) dan desain struktur simulator.
-* Implementasi dashboard Flask, consumer output Kafka ke warehouse, DDL star schema PostgreSQL, serta integrasi Docker Compose dibantu Microsoft Copilot.
-* *(Tambahkan komponen lain yang dibantu AI selama pengerjaan W2–W6; seluruh kode telah direview, diuji, dan dipahami oleh masing-masing penanggung jawab komponen.)*
+AI generatif digunakan dengan pengungkapan pada bagian-bagian berikut:
+* **Gemini:** membantu penyusunan kerangka awal `README.md` dan `laporan.md`, serta rancangan awal struktur simulator.
+* **Microsoft Copilot:** membantu implementasi dashboard Flask, consumer output Kafka ke warehouse, DDL star schema PostgreSQL, integrasi Docker Compose, dan penyempurnaan dokumentasi teknis.
+
+Anggota bertanggung jawab meninjau dan memahami komponen yang menjadi bagiannya serta mengungkapkan penggunaan alat AI tambahan apabila ada.

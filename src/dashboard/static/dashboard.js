@@ -25,6 +25,11 @@ function metricClass(value, min, max) {
   return Number(value) < min || Number(value) > max ? "metric-warn" : "metric-good";
 }
 
+function durationClass(value) {
+  if (value == null) return "muted";
+  return Number(value) > 0 ? "metric-warn" : "metric-good";
+}
+
 async function getJson(url) {
   const response = await fetch(url, { headers: { Accept: "application/json" } });
   if (!response.ok) {
@@ -53,7 +58,7 @@ function renderZones(zones) {
   updateZoneOptions(zones);
   const body = document.getElementById("zone-rows");
   if (!zones.length) {
-    body.innerHTML = '<tr><td class="empty-state" colspan="8">Dimensi zona belum tersedia.</td></tr>';
+    body.innerHTML = '<tr><td class="empty-state" colspan="10">Dimensi zona belum tersedia.</td></tr>';
     return;
   }
   body.innerHTML = zones.map((zone) => `
@@ -65,6 +70,8 @@ function renderZones(zones) {
       <td>${formatNumber(zone.avg_air_temp_c)} °C</td>
       <td>${formatNumber(zone.avg_humidity_pct)}%</td>
       <td>${zone.avg_light_lux == null ? "—" : `${formatNumber(zone.avg_light_lux, 0)} lx`}</td>
+      <td class="${durationClass(zone.ph_oor_minutes)}">${formatNumber(zone.ph_oor_minutes, 2)}</td>
+      <td class="${durationClass(zone.ec_oor_minutes)}">${formatNumber(zone.ec_oor_minutes, 2)}</td>
       <td class="muted">${escapeHtml(formatTime(zone.updated_at))}</td>
     </tr>`).join("");
 }

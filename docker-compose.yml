@@ -79,7 +79,7 @@ services:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./src/sql/mysql_init.sql:/docker-entrypoint-initdb.d/01_mysql_master.sql:ro
+      - ./src/sql/mysql_init.sql:/docker-entrypoint-initdb.d/01_mysql_init.sql:ro
       - ./src/sql/mysql/02_spark_compat_views.sql:/docker-entrypoint-initdb.d/02_spark_compat_views.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
